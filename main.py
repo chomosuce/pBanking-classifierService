@@ -1,28 +1,105 @@
-"""Entrypoint for the classifier service.
-
-The script loads the backend environment, verifies PostgreSQL connectivity, and
-then subscribes to the Kafka topic that the Spring service uses to publish
-transactions. Extend ``consume_transactions`` with domain logic, e.g. storing
-messages in PostgreSQL or piping them into a dedicated ML pipeline.
-"""
-
-from __future__ import annotations
-
 import json
 import logging
 import os
 import sys
 from dataclasses import dataclass
+from enum import Enum
+from threading import Thread
 from typing import Any, Optional
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
+from fastapi import FastAPI
 from kafka import KafkaConsumer
 from kafka.errors import KafkaError
+from pydantic import BaseModel, ConfigDict
 from psycopg import Connection, connect
 from psycopg.rows import tuple_row
 
 LOG = logging.getLogger("classifier-service")
+app = FastAPI(title="Classifier Service", version="0.1.0")
+_consumer_thread: Optional[Thread] = None
+
+
+class PurposeType(str, Enum):
+    PERSONAL = "PERSONAL"
+    BUSINESS = "BUSINESS"
+    NONE = "NONE"
+
+
+class TransactionDto(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    bankId: Optional[str] = None
+    accountId: Optional[str] = None
+    transactionId: Optional[str] = None
+    type: PurposeType = PurposeType.NONE
+    amount: Optional[dict[str, Any]] = None
+    creditDebitIndicator: Optional[str] = None
+    status: Optional[str] = None
+    bookingDateTime: Optional[str] = None
+    valueDateTime: Optional[str] = None
+    transactionInformation: Optional[str] = None
+    code: Optional[str] = None
+    card: Optional[dict[str, Any]] = None
+
+
+class PredictionResponse(BaseModel):
+    type: PurposeType
+
+
+def classify(_: TransactionDto) -> PurposeType:
+    """Placeholder classifier that always returns PERSONAL."""
+    return PurposeType.PERSONAL
+
+
+@app.post("/getPredict", response_model=PredictionResponse)
+def get_predict(transaction: TransactionDto) -> PredictionResponse:
+    """Return the predicted purpose type for the provided transaction."""
+    return PredictionResponse(type=classify(transaction))
+
+
+@app.on_event("startup")
+def on_startup() -> None:
+    _configure_logging()
+    load_environment()
+    try:
+        cfg = DatabaseConfig.from_env()
+        version = run_health_check(cfg)
+        LOG.info(
+            "Connected to PostgreSQL at %s:%s/%s (server version: %s)",
+            cfg.host,
+            cfg.port,
+            cfg.database,
+            version,
+        )
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("Database health check failed: %s", exc)
+    _ensure_consumer_thread()
+
+
+def _ensure_consumer_thread() -> None:
+    global _consumer_thread
+    if _consumer_thread is not None and _consumer_thread.is_alive():
+        return
+
+    kafka_cfg = KafkaConsumerConfig.from_env()
+
+    def _consume() -> None:
+        try:
+            consume_transactions(kafka_cfg)
+        except Exception as exc:  # noqa: BLE001
+            LOG.exception("Kafka consumer terminated unexpectedly: %s", exc)
+
+    _consumer_thread = Thread(target=_consume, name="kafka-consumer", daemon=True)
+    _consumer_thread.start()
+
+
+def _configure_logging() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s - %(message)s",
+    )
 
 
 def load_environment(env_file: str = ".env") -> None:
@@ -174,10 +251,7 @@ def _decode_json(raw: Optional[bytes]) -> dict[str, Any]:
 
 def main(argv: Optional[list[str]] = None) -> int:
     argv = argv or sys.argv[1:]
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s - %(message)s",
-    )
+    _configure_logging()
     load_environment()
     config = DatabaseConfig.from_env()
     version = run_health_check(config)
