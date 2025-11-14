@@ -23,7 +23,7 @@ Add the following Kafka-related variables to your `.env` (all values have safe d
 | Variable | Description | Default |
 | --- | --- | --- |
 | `KAFKA_BOOTSTRAP_SERVERS` | Comma-separated list of Kafka brokers | `localhost:9092` |
-| `KAFKA_TRANSACTIONS_TOPIC` | Topic the Spring backend publishes labeled transactions to | `transactions.manual` |
+| `KAFKA_TRANSACTIONS_TOPIC` | Topic the Spring backend publishes labeled transactions to | `manual` |
 | `KAFKA_CONSUMER_GROUP` | Consumer group id for this service | `classifier-service` |
 
 ## Health-check
